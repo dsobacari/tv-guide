@@ -1,0 +1,6 @@
+_sources/
+site/
+*.m3u
+*.m3u8
+*.tsv
+__pycache__/

@@ -195,7 +195,7 @@ def main():
     if args.playlist:
         text = open(args.playlist, encoding="utf-8-sig").read()
     else:
-        url = os.environ.get("PLAYLIST_URL")
+        url = os.environ.get("PLAYLIST_URL", "").strip().lstrip("﻿")
         if not url:
             sys.exit("set PLAYLIST_URL or pass --playlist")
         p = os.path.join(work, "playlist.m3u")

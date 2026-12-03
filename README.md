@@ -23,6 +23,11 @@ can be blocked by adding its guide id to `BLOCK_IDS`.
 A few Romanian channels that no guide file covers are read directly from
 programetv.ro (`PROGRAMETV` in the script, today and tomorrow only).
 
+Logos: each channel keeps its guide's logo only if TiviMate can load it;
+otherwise a logo is borrowed by name (epg.one first). Links in `BAD_LOGO`
+don't load (cinemagia.ro answers 403 to apps; some Turkish hosts give posters
+or dead links). Channels without any schedule still get a logo.
+
 Channels whose guide name is completely different (US call signs like WNBC,
 Hebrew names in the Israeli guide, rebrands) are matched by hand in `MANUAL`.
 US West Coast ("Pacific") feeds are ignored because they run 3 hours late.

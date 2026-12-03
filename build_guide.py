@@ -314,6 +314,26 @@ def id_country(cid):
 # Guide channels whose names collide with a different channel in the playlist.
 BLOCK_IDS = {"5-taganrog"}
 
+# Logo links that don't show in TiviMate: cinemagia.ro refuses apps (403),
+# Turkish IPTV hosts give movie posters, dead links or a generic placeholder,
+# and SVG / several-links-in-one / broken links don't load.
+BAD_LOGO = re.compile(r"cinemagia\.ro|tvplus\.com\.tr|tivibu\.com\.tr|/poster/|\||\.svg|.https?:", re.I)
+
+
+def good_logo(url):
+    return bool(url) and url.startswith(("http://", "https://")) and not BAD_LOGO.search(url)
+
+
+def name_keys(base):
+    """Normalized names to look up; Russian regional copies also try the main channel:
+    'Первый канал +0 (Липецк)' -> 'Первый канал', 'Россия 1 +7 (Владивосток)' -> 'Россия 1 +7'."""
+    keys = [norm(base)]
+    m = re.match(r"^(.*?)\s*\+(\d+)\s*(\(.*\))?$", base)
+    if m:
+        keys.append(norm(m.group(1)) if m.group(2) == "0"
+                    else norm(f"{m.group(1)} +{m.group(2)}"))
+    return keys
+
 
 def fetch(url, path, required):
     for attempt in range(3):
@@ -429,9 +449,10 @@ def main():
     exact_idx = {}   # source -> {lower name: id}
     key_idx = {}     # source -> {(norm, country): id}
     icons = {}
+    all_names = {}   # source -> {id: [display names]}, incl. channels without schedules
     for key, p in paths.items():
         names, ic, progs = read_channels(p)
-        icons[key] = ic
+        icons[key], all_names[key] = ic, names
         ex, kx = {}, {}
         for cid, ns in names.items():
             if not progs[cid] or cid in BLOCK_IDS:
@@ -465,14 +486,7 @@ def main():
                     found = (src, exact_idx[src][low], "exact")
                     break
         if not found:
-            keys = [norm(base)]
-            # Russian regional copies: 'Первый канал +0 (Липецк)' -> 'Первый канал',
-            # 'Россия 1 +7 (Владивосток)' -> 'Россия 1 +7'
-            m = re.match(r"^(.*?)\s*\+(\d+)\s*(\(.*\))?$", base)
-            if m:
-                keys.append(norm(m.group(1)) if m.group(2) == "0"
-                            else norm(f"{m.group(1)} +{m.group(2)}"))
-            for k in keys:
+            for k in name_keys(base):
                 for want in COMPAT.get(cc, [cc]):
                     for src in order:
                         if src in key_idx and (k, want) in key_idx[src]:
@@ -501,14 +515,48 @@ def main():
 
     by_src = collections.Counter(s for s, _, _ in pick.values())
     log(f"channels with a guide: {len(pick)} of {len(chans)}  " + str(dict(by_src)))
+
+    # Logos: the matched guide's own logo if it loads, otherwise a working
+    # logo found by name (epg.one first: those are what TiviMate showed before).
+    logo_exact, logo_key = {}, {}
+    for key in DEFAULT_ORDER:
+        for cid, ns in all_names.get(key, {}).items():
+            url = icons[key].get(cid)
+            if cid in BLOCK_IDS or not good_logo(url):
+                continue
+            for n in ns:
+                logo_exact.setdefault(n.lower(), url)
+                base, cc = split_country(n)
+                cc = cc or id_country(cid) or SOURCES[key][1]
+                for k in name_keys(base):
+                    logo_key.setdefault((k, cc), url)
+    logos = {}
+    for name, group in chans:
+        url = None
+        if name in pick and pick[name][0] in icons:
+            src, cid, _ = pick[name]
+            url = icons[src].get(cid)
+        if not good_logo(url):
+            base, cc = split_country(name)
+            cc = cc or GROUP_COUNTRY.get(group, "ru")
+            url = logo_exact.get(name.lower()) or next(
+                (logo_key[(k, want)] for k in name_keys(base)
+                 for want in COMPAT.get(cc, [cc]) if (k, want) in logo_key), None)
+        if url:
+            logos[name] = url
+    log(f"channels with a logo: {len(logos)} of {len(chans)}")
+
     if args.report:
         with open(args.report, "w", encoding="utf-8") as r:
             for name, group in chans:
                 s = pick.get(name)
-                r.write(f"{group}\t{name}\t" + ("\t".join(s) if s else "-") + "\n")
+                r.write(f"{group}\t{name}\t" + ("\t".join(s) if s else "-")
+                        + "\t" + logos.get(name, "-") + "\n")
 
-    # 4. Write the combined guide
-    out_ids = {name: f"c{i}" for i, (name, _) in enumerate(chans) if name in pick}
+    # 4. Write the combined guide (channels without a schedule still get
+    # their logo)
+    out_ids = {name: f"c{i}" for i, (name, _) in enumerate(chans)
+               if name in pick or name in logos}
     wanted = collections.defaultdict(lambda: collections.defaultdict(list))
     for name, (src, cid, _) in pick.items():
         wanted[src][cid].append(out_ids[name])
@@ -521,13 +569,11 @@ def main():
     with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=9) as out:
         out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="tv-guide">\n')
         for name, _ in chans:
-            if name not in pick:
+            if name not in out_ids:
                 continue
-            src, cid, _ = pick[name]
             out.write(f'<channel id="{out_ids[name]}"><display-name>{escape(name)}</display-name>')
-            icon = icons.get(src, {}).get(cid)
-            if icon:
-                out.write(f"<icon src={quoteattr(icon)}/>")
+            if name in logos:
+                out.write(f"<icon src={quoteattr(logos[name])}/>")
             out.write("</channel>\n")
         for src, p in paths.items():
             targets = wanted.get(src)

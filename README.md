@@ -23,6 +23,15 @@ can be blocked by adding its guide id to `BLOCK_IDS`.
 A few Romanian channels that no guide file covers are read directly from
 programetv.ro (`PROGRAMETV` in the script, today and tomorrow only).
 
+Channels whose guide name is completely different (US call signs like WNBC,
+Hebrew names in the Israeli guide, rebrands) are matched by hand in `MANUAL`.
+US West Coast ("Pacific") feeds are ignored because they run 3 hours late.
+
+What's left without a guide (~470 of 3,894) is mostly provider loop/event
+channels (Окко Event, Триколор, StrahTV, PG, Z!, FRESH, Tviksel, VF, ...),
+small regional stations, and channels no public guide carries (most
+Azerbaijani, Uzbek, Tajik, small Turkish locals, beIN Arabia).
+
 Checked and not useful (Dec 2026): epg.it999.ru (same database as epg.one),
 iptv-org/epg sites, StarNet/Moldtelecom/Orange Moldova (schedules only inside
 subscriber apps). About 30 small Moldovan channels (7TV, Vocea Basarabiei, GRT,

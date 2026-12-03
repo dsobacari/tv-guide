@@ -16,6 +16,7 @@ import argparse
 import collections
 import datetime as dt
 import gzip
+import json
 import os
 import re
 import sys
@@ -33,18 +34,34 @@ SOURCES = {
     "US2": ("https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz", "us"),
     "TR1": ("https://epgshare01.online/epgshare01/epg_ripper_TR1.xml.gz", "tr"),
     "IL1": ("https://epgshare01.online/epgshare01/epg_ripper_IL1.xml.gz", "il"),
+    # Every epgshare01 country in one big file; last resort, so it only fills
+    # gaps. "zz" = never assume a country: a name must carry its own tag.
+    "ALL": ("https://epgshare01.online/epgshare01/epg_ripper_ALL_SOURCES1.xml.gz", "zz"),
 }
 BASE = "epgone"  # the guide the playlist itself points to; must download
 
 # Which sources to try first for a channel from a given country.
 SOURCE_ORDER = {
-    "ro": ["RO1", "RO2", "iptvx", "epgone"],
-    "md": ["RO1", "RO2", "iptvx", "epgone"],
-    "us": ["US2", "iptvx", "epgone"],
-    "tr": ["TR1", "iptvx", "epgone"],
-    "il": ["IL1", "iptvx", "epgone"],
+    "ro": ["RO1", "RO2", "iptvx", "epgone", "ALL"],
+    "md": ["RO1", "RO2", "iptvx", "epgone", "ALL"],
+    "us": ["US2", "iptvx", "epgone", "ALL"],
+    "tr": ["TR1", "iptvx", "epgone", "ALL"],
+    "il": ["IL1", "iptvx", "epgone", "ALL"],
 }
-DEFAULT_ORDER = ["epgone", "iptvx", "RO1", "RO2", "US2", "TR1", "IL1"]
+DEFAULT_ORDER = ["epgone", "iptvx", "RO1", "RO2", "US2", "TR1", "IL1", "ALL"]
+
+# Channels no guide file has, read straight from programetv.ro (Romanian TV
+# listings). Playlist name -> programetv.ro channel slug. Only used when no
+# guide file covers the channel.
+PROGRAMETV = {
+    "Romania TV RO": "romania-tv",
+    "Acasă TV HD RO": "acasa-hd",
+    "Etno RO": "etno-tv",
+    "Investigation Discovery RO": "id-investigation-discovery",
+    "Viasat Epic Drama RO": "epic-drama",
+    "MTV RO": "mtv-europe",
+}
+RO_DAYS = ["luni", "marti", "miercuri", "joi", "vineri", "sambata", "duminica"]  # Monday first
 
 # Which guide countries are acceptable for a playlist channel's country.
 COMPAT = {
@@ -74,6 +91,34 @@ UA = "TiviMate/5.1.6 (Android 11)"
 
 def log(*a):
     print(*a, flush=True)
+
+
+def fetch_programetv(slug, days=2):
+    """Today's and tomorrow's shows for one programetv.ro channel."""
+    shows, seen = [], set()
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=2))).date()  # Romania time
+    for i in range(days):
+        day = RO_DAYS[(today + dt.timedelta(days=i)).weekday()]
+        url = f"https://www.programetv.ro/program-tv/{slug}/{day}/"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                html = r.read().decode("utf-8", "replace")
+            m = re.search(r"var pageData = ({.+?});", html)
+            data = json.loads(m.group(1)) if m else {}
+        except Exception as e:  # noqa: BLE001 - one channel failing is fine
+            log(f"  programetv {slug}/{day} failed: {e}")
+            continue
+        for s in data.get("shows") or []:
+            if s.get("id") not in seen and s.get("start") and s.get("stop"):
+                seen.add(s.get("id"))
+                shows.append(s)
+        time.sleep(1)
+    return shows
+
+
+def xmltv_time(t):
+    return t.strftime("%Y%m%d%H%M%S %z")
 
 
 def split_country(name):
@@ -261,6 +306,16 @@ def main():
         if found:
             pick[name] = found
 
+    # Fill a few remaining gaps straight from programetv.ro
+    scraped = {}
+    names_in_playlist = {n for n, _ in chans}
+    for name, slug in PROGRAMETV.items():
+        if name in names_in_playlist and name not in pick:
+            shows = fetch_programetv(slug)
+            if shows:
+                scraped[name] = shows
+                pick[name] = ("programetv", slug, "site")
+
     by_src = collections.Counter(s for s, _, _ in pick.values())
     log(f"channels with a guide: {len(pick)} of {len(chans)}  " + str(dict(by_src)))
     if args.report:
@@ -287,7 +342,7 @@ def main():
                 continue
             src, cid, _ = pick[name]
             out.write(f'<channel id="{out_ids[name]}"><display-name>{escape(name)}</display-name>')
-            icon = icons[src].get(cid)
+            icon = icons.get(src, {}).get(cid)
             if icon:
                 out.write(f"<icon src={quoteattr(icon)}/>")
             out.write("</channel>\n")
@@ -313,6 +368,25 @@ def main():
                                 out.write(ET.tostring(el, encoding="unicode").strip() + "\n")
                                 count += 1
                     el.clear()
+        for name, shows in scraped.items():
+            oid = out_ids[name]
+            for s in shows:
+                try:
+                    st = dt.datetime.fromisoformat(s["start"])
+                    sp = dt.datetime.fromisoformat(s["stop"])
+                except (TypeError, ValueError):
+                    continue
+                if sp < lo or st > hi:
+                    continue
+                out.write(f'<programme start="{xmltv_time(st)}" stop="{xmltv_time(sp)}" '
+                          f'channel="{oid}"><title lang="ro">{escape(s.get("title") or "")}</title>')
+                desc = s.get("desc") or s.get("obs")
+                if desc:
+                    out.write(f'<desc lang="ro">{escape(desc)}</desc>')
+                for c in s.get("categories") or []:
+                    out.write(f'<category lang="ro">{escape(c)}</category>')
+                out.write("</programme>\n")
+                count += 1
         out.write("</tv>\n")
     os.replace(tmp, args.out)
     log(f"wrote {args.out}: {len(out_ids)} channels, {count} programmes, "
